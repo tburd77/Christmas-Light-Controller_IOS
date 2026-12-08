@@ -60,10 +60,27 @@ class ColorPickerViewController: UIViewController {
         "Twinkle",
         "Fire2012",
        // "FadeStep",
-        "Random"
+        "Random",
+        "CandyCane",
+        "XmasTwinkle",
+        "RedGreen",
+        "Breathe",
+        "ColorWipe",
+        "TheaterChase",
+        "Snowfall",
+        "Confetti",
+        "Swap"
     ]
     var channelSelected = 0
     private var selectedRow = 0
+
+    /// Effects that use the RGB sliders' color. Their commands carry the color,
+    /// and moving a slider updates them live.
+    private let colorEffects: Set<String> = ["RGB", "Chase", "LarsonScanner", "Sparkle", "Twinkle",
+                                             "Breathe", "TheaterChase", "Snowfall", "Swap"]
+
+    /// Pending live update while a slider moves (limits sends to one per 0.15 s).
+    private var pendingColorSend: DispatchWorkItem?
 
     /// Last effect sent per controller, per channel: [deviceID: [channel: row]].
     /// Static so it survives leaving and re-opening this screen.
@@ -108,7 +125,24 @@ class ColorPickerViewController: UIViewController {
     
     @objc private func sliderChanged() {
         updatePreview()
-       // sendColorIfReady()
+        scheduleLiveColorUpdate()
+    }
+
+    /// While a slider moves, send the new color to the effect running on the
+    /// channel shown — only if that effect uses a color. At most one send per
+    /// 0.15 s, and the last slider position is always sent.
+    private func scheduleLiveColorUpdate() {
+        guard pendingColorSend == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.pendingColorSend = nil
+            guard let row = self.activeRow,
+                  row < self.objects.count,
+                  self.colorEffects.contains(self.objects[row]) else { return }
+            self.sendColorIfReady(row: row)
+        }
+        pendingColorSend = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     private func updatePreview() {
@@ -124,7 +158,8 @@ class ColorPickerViewController: UIViewController {
         )
     }
 
-    private func sendColorIfReady() {
+    private func sendColorIfReady(row: Int? = nil) {
+        let selectedRow = row ?? self.selectedRow
    
         if selectedRow < objects.count {
 
@@ -135,6 +170,9 @@ class ColorPickerViewController: UIViewController {
             var command = ""
             if selectedRow == 0 {
                 command = "\(channelSelected) RGB \(r) \(g) \(b)\n"
+            } else if colorEffects.contains(objects[selectedRow]) {
+                // Color effects (see colorEffects): send the color with the effect
+                command = "\(channelSelected) \(objects[selectedRow]) \(r) \(g) \(b)\n"
             }else {
               //  if selectedRow == 0 {
                //     command = "\(channelSelected) STEADY \(r) \(g) \(b)\n"

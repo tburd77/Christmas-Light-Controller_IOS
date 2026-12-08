@@ -313,9 +313,9 @@ extension ViewController: CBPeripheralDelegate {
             }
             // }
             
-            if char.uuid == idCharUUID {
-                peripheral.readValue(for: char)
-            }
+           // if char.uuid == idCharUUID {
+            //    peripheral.readValue(for: char)
+          //  }
         }
         
         if idChar != nil {

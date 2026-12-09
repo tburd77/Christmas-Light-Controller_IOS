@@ -40,8 +40,9 @@ class ColorPickerViewController: UIViewController {
         default:
             break
         }
-        // Show which effect is active on the newly shown channel.
+        // Show which effect and color are active on the newly shown channel.
         refreshEffectList()
+        restoreSliders()
       //  channelSelected =  channel_Outlet.selectedSegmentIndex
     }
     @IBOutlet weak var blueSlider_Outlet: UISlider!
@@ -50,7 +51,7 @@ class ColorPickerViewController: UIViewController {
     @IBOutlet weak var tableView: UITableView!
 
     // MARK: - Data
-    let objects: [String] = [
+    static let effectNames: [String] = [
         "RGB",
         "Rainbow",
         "Chase",
@@ -71,6 +72,7 @@ class ColorPickerViewController: UIViewController {
         "Confetti",
         "Swap"
     ]
+    var objects: [String] { Self.effectNames }
     var channelSelected = 0
     private var selectedRow = 0
 
@@ -86,7 +88,26 @@ class ColorPickerViewController: UIViewController {
     /// Static so it survives leaving and re-opening this screen.
     private static var activeEffects: [String: [Int: Int]] = [:]
 
+    /// Last color sent per controller, per channel: [deviceID: [channel: [r, g, b]]].
+    private static var activeColors: [String: [Int: [Float]]] = [:]
+
     private var deviceKey: String { selectedDeviceID ?? "" }
+
+    /// Record what a controller reports it is showing (it sends this when the
+    /// app connects), so the checkmark and sliders match the lights.
+    static func applyControllerState(deviceID: String, channel: Int, effect: String, rgb: [Float]) {
+        if let row = effectNames.firstIndex(of: effect) {
+            activeEffects[deviceID, default: [:]][channel] = row
+        }
+        activeColors[deviceID, default: [:]][channel] = rgb
+    }
+
+    /// The controller reported its effects and colors: show them now.
+    @objc private func controllerStateReceived(_ note: Notification) {
+        guard (note.object as? String) == deviceKey else { return }
+        refreshEffectList()
+        restoreSliders()
+    }
 
     /// Row of the effect that is active on the channel currently shown.
     private var activeRow: Int? {
@@ -115,12 +136,26 @@ class ColorPickerViewController: UIViewController {
      
         setupUI()
         updatePreview()
+
+        NotificationCenter.default.addObserver(self, selector: #selector(controllerStateReceived(_:)),
+                                               name: Notification.Name("controllerState"), object: nil)
     }
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         selectedRow = 0
         refreshEffectList()
+        restoreSliders()
+    }
+
+    /// Put the sliders back to the last color sent to the channel shown.
+    /// (Setting a slider's value in code doesn't send anything.)
+    private func restoreSliders() {
+        guard let c = Self.activeColors[deviceKey]?[channelSelected], c.count == 3 else { return }
+        redSlider_Outlet.value = c[0]
+        greenSlider_Outlet.value = c[1]
+        blueSlider_Outlet.value = c[2]
+        updatePreview()
     }
     
     @objc private func sliderChanged() {
@@ -179,6 +214,11 @@ class ColorPickerViewController: UIViewController {
                // }else {
                 command = String(channelSelected) + " " + objects[selectedRow]
                // }
+            }
+            // Remember the color for this channel when the command carries one
+            if selectedRow == 0 || colorEffects.contains(objects[selectedRow]) {
+                Self.activeColors[deviceKey, default: [:]][channelSelected] =
+                    [redSlider_Outlet.value, greenSlider_Outlet.value, blueSlider_Outlet.value]
             }
             bleSendText = command
             NotificationCenter.default.post(name: Notification.Name(rawValue: "setColor"), object: nil)

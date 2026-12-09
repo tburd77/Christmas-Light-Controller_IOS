@@ -33,8 +33,11 @@ class ViewController: UIViewController {
     var connectedPeripheral: CBPeripheral?
     var rxChar: CBCharacteristic?
     var txChar: CBCharacteristic?
-    var idChar: CBCharacteristic?
     var minuteTimer: Timer?
+
+    /// The last command that couldn't be sent because the controller wasn't
+    /// ready yet. Sent as soon as the connection is ready.
+    var pendingCommand: String?
 
     // MARK: - Auto-reconnect (foreground only)
     /// The controller the user picked. If it drops while the app is open,
@@ -200,14 +203,16 @@ extension ViewController: CBCentralManagerDelegate {
 
         
         // Duplicates are now allowed, so this fires for every advertisement.
+        // Only controllers (devices that advertise a name in manufacturer data)
+        // are kept; other nearby Bluetooth devices are ignored.
+        guard let data = advertisementData[
+            CBAdvertisementDataManufacturerDataKey
+        ] as? Data else { return }
+
         // Keep a strong reference to the peripheral (CoreBluetooth needs one).
         if !peripherals.contains(where: { $0.identifier == peripheral.identifier }) {
             peripherals.append(peripheral)
         }
-
-        guard let data = advertisementData[
-            CBAdvertisementDataManufacturerDataKey
-        ] as? Data else { return }
 
         let id = String(decoding: data, as: UTF8.self)
         peripheralNames[peripheral.identifier] = id
@@ -224,13 +229,12 @@ extension ViewController: CBCentralManagerDelegate {
         // Forget the previous device's characteristics until discovery finishes
         rxChar = nil
         txChar = nil
-        idChar = nil
 
         BLEDeviceStore.shared.setConnectionState(
                 peripheral,
                 connected: true
             )
-            tableView.reloadData()
+            reloadTable()
         
         connectedPeripheral = peripheral
         peripheral.delegate = self
@@ -248,14 +252,13 @@ extension ViewController: CBCentralManagerDelegate {
             connectedPeripheral = nil
             rxChar = nil
             txChar = nil
-            idChar = nil
         }
 
         BLEDeviceStore.shared.setConnectionState(
             peripheral,
             connected: false
         )
-        tableView.reloadData()
+        reloadTable()
 
         // Auto-reconnect the selected controller (only while the app is open)
         if peripheral.identifier == reconnectPeripheral?.identifier {
@@ -282,6 +285,9 @@ extension ViewController: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral,
                     didDiscoverServices error: Error?) {
+        if let error = error {
+            print("BLE service discovery error: \(error)")
+        }
         guard let services = peripheral.services else { return }
 
         for service in services where service.uuid == serviceUUID {
@@ -295,6 +301,9 @@ extension ViewController: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral,
                     didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
+        if let error = error {
+            print("BLE characteristic discovery error: \(error)")
+        }
 
         guard let characteristics = service.characteristics else { return }
 
@@ -305,24 +314,19 @@ extension ViewController: CBPeripheralDelegate {
             case txUUID:
                 txChar = char
                 peripheral.setNotifyValue(true, for: char)
-            case idCharUUID:
-                peripheral.readValue(for: char)
-                idChar = char
             default:
                 break
             }
-            // }
-            
-           // if char.uuid == idCharUUID {
-            //    peripheral.readValue(for: char)
-          //  }
         }
         
-        if idChar != nil {
-            print("found idCharUUID")
-        }
         if rxChar != nil && txChar != nil {
             send("Hello ESP32 from IOS")
+
+            // Send anything picked while the connection was still starting
+            if let command = pendingCommand {
+                pendingCommand = nil
+                send(command)
+            }
         }
     }
 
@@ -335,6 +339,28 @@ extension ViewController: CBPeripheralDelegate {
               let text = String(data: data, encoding: .utf8) else { return }
 
         print("Received from ESP32:", text)
+
+        // "STATE 0 <effect> r g b;1 <effect> r g b": what each channel is
+        // showing, sent by the controller when the app connects
+        if text.hasPrefix("STATE ") {
+            let deviceID = BLEDeviceStore.shared.devices
+                .first(where: { $0.peripheral.identifier == peripheral.identifier })?.id
+                ?? selectedDeviceID ?? ""
+            for part in text.dropFirst("STATE ".count).split(separator: ";") {
+                let field = part.split(separator: " ")
+                guard field.count == 5,
+                      let channel = Int(field[0]),
+                      let r = Float(field[2]),
+                      let g = Float(field[3]),
+                      let b = Float(field[4]) else { continue }
+                ColorPickerViewController.applyControllerState(
+                    deviceID: deviceID, channel: channel,
+                    effect: String(field[1]), rgb: [r, g, b])
+            }
+            // Let the color screen show it, if it's open
+            NotificationCenter.default.post(name: Notification.Name("controllerState"),
+                                            object: deviceID)
+        }
     }
 }
 
@@ -378,8 +404,17 @@ extension ViewController: UITableViewDelegate {
 
         let device = BLEDeviceStore.shared.devices[indexPath.row]
         selectedDeviceID = device.id
+
+        // Disconnect a different controller that is still connected (or
+        // connecting), so it starts advertising again and shows in the list.
+        let previous = [connectedPeripheral, reconnectPeripheral].compactMap { $0 }
+        reconnectPeripheral = device.peripheral      // set first, so the old one isn't auto-reconnected
+        for old in previous
+            where old.identifier != device.peripheral.identifier && old.state != .disconnected {
+            centralManager.cancelPeripheralConnection(old)
+        }
+        pendingCommand = nil                         // don't send an old command to the new controller
  
-        reconnectPeripheral = device.peripheral
         device.peripheral.delegate = self
         centralManager.connect(device.peripheral, options: nil)
         
@@ -399,7 +434,8 @@ extension ViewController {
         guard let rxChar = rxChar,
               let peripheral = connectedPeripheral,
               peripheral.state == .connected else {
-            print("BLE send skipped (not connected): \(text)")
+            print("BLE send waiting (not connected yet): \(text)")
+            pendingCommand = text      // sent when the connection is ready
             return
         }
 

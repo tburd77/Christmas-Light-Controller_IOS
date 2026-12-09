@@ -20,10 +20,7 @@ let rxUUID      = CBUUID(string: "12345678-1234-1234-1234-1234567890ac") // Writ
 let txUUID      = CBUUID(string: "12345678-1234-1234-1234-1234567890ad") // Notify
 
 
-let idCharUUID = CBUUID(string: "12345678-1234-1234-1234-1234567890ae")// unique to this device
-
 var bleSendText = ""
-//let idCharUUID = CBUUID(string: "XMASLIGHTS_4")
 struct BLEDevice {
     let id: String
     var peripheral: CBPeripheral
